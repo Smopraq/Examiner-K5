@@ -6,26 +6,26 @@
 
 LibGearExam.Patterns = {
 	--  Base Stats  --
-	{ p = "%+(%d+) Strength", s = "STR" },
-	{ p = "%+(%d+) Agility", s = "AGI" },
-	{ p = "%+(%d+) Stamina", s = "STA" },
-	{ p = "%+(%d+) Intellect", s = "INT" },
-	{ p = "%+(%d+) Spirit", s = "SPI" },
+	-- The sign is part of the value, as a few items have negative stats, like "-10 Agility"
+	{ p = "([+-]%d+) Strength", s = "STR" },
+	{ p = "([+-]%d+) Agility", s = "AGI" },
+	{ p = "([+-]%d+) Stamina", s = "STA" },
+	{ p = "([+-]%d+) Intellect", s = "INT" },
+	{ p = "([+-]%d+) Spirit", s = "SPI" },
 	{ p = "+?(%d+) Armor", s = "ARMOR" },
 
 	--  Resistances (Exclude the Resist-"ance" then it picks up armor patches as well)  --
-	{ p = "%+(%d+) Arcane Resist", s = "ARCANERESIST" },
-	{ p = "%+(%d+) Fire Resist", s = "FIRERESIST" },
-	{ p = "%+(%d+) Nature Resist", s = "NATURERESIST" },
-	{ p = "%+(%d+) Frost Resist", s = "FROSTRESIST" },
-	{ p = "%+(%d+) Shadow Resist", s = "SHADOWRESIST" },
+	{ p = "([+-]%d+) Arcane Resist", s = "ARCANERESIST" },
+	{ p = "([+-]%d+) Fire Resist", s = "FIRERESIST" },
+	{ p = "([+-]%d+) Nature Resist", s = "NATURERESIST" },
+	{ p = "([+-]%d+) Frost Resist", s = "FROSTRESIST" },
+	{ p = "([+-]%d+) Shadow Resist", s = "SHADOWRESIST" },
+	{ p = "^%+(%d+) Resist Shadow$", s = "SHADOWRESIST" },	-- one of the "of Shadow Resistance" suffixes is worded like this
 	{ p = "%+(%d+) t?o? ?All Resistances", s = { "ARCANERESIST", "FIRERESIST", "NATURERESIST", "FROSTRESIST", "SHADOWRESIST" } },
 
 	--  Equip: Defense  --
 	{ p = "Increased Defense %+(%d+)%.", s = "DEFENSE" },
 	{ p = "Increases your chance to dodge an attack by (%d+)%%%.", s = "DODGE" },
-	-- this should detect rings of eluding (1% dodge and random agi)  but doesnt:
-	{ p = "^(%d+)%% Dodge", s = "DODGE" },
 	{ p = "Increases your chance to block attacks with a shield by (%d+)%%%.", s = "BLOCK" },
 	{ p = "Increases your chance to parry an attack by (%d+)%%%.", s = "PARRY" },
 	{ p = "Increases the block value of your shield by (%d+)%.", s = "BLOCKVALUE" },
@@ -54,7 +54,7 @@ LibGearExam.Patterns = {
 
     --  Equip: Melee & Ranged
 	{ p = "%+(%d+) Attack Power%.", s = "AP" },
-	{ p = "%+(%d+) Attack Power in Cat, Bear, and Dire Bear forms only%.", s = "APFERAL" },
+	{ p = "%+(%d+) Attack Power in Cat Bear and Dire Bear forms only%.", s = "APFERAL" },	-- no commas, they are removed from a line before it is matched
 	{ p = "Attack Speed %+(%d+)%%", s = "HASTE" },
 	{ p = "%+(%d+) ranged Attack Power%.", s = "RAP" },
 
@@ -68,6 +68,7 @@ LibGearExam.Patterns = {
 	{ p = "Increases damage done by Frost spells and effects by up to (%d+)%.", s = "FROSTDMG" },
 	{ p = "Increases damage done by Shadow spells and effects by up to (%d+)%.", s = "SHADOWDMG" },
 	{ p = "Increases damage done by Holy spells and effects by up to (%d+)%.", s = "HOLYDMG" },
+	{ p = "Decreases the magical resistances of your spell targets by (%d+)%.", s = "SPELLPENETRATION" },
 
 	--  Health & Mana Per 5 Sec  --
 	{ p = "Restores (%d+) mana per 5 sec%.", s = "MP5" },
@@ -97,6 +98,31 @@ LibGearExam.Patterns = {
 	{ p = "%+(%d+) Frost S?p?e?l?l? ?Damage", s = "FROSTDMG" },
 	{ p = "%+(%d+) Shadow S?p?e?l?l? ?Damage", s = "SHADOWDMG" },
 	{ p = "%+(%d+) Holy S?p?e?l?l? ?Damage", s = "HOLYDMG" },
+
+	--  Enchants which are a whole line  --
+	-- These are matched as the entire line (^ to $), so they can never count a second time on the combined enchants below
+	{ p = "^Defense %+(%d+)$", s = "DEFENSE" },								-- Enchant Bracer - Deflection, Core Armor Kit
+	{ p = "^Dodge %+(%d+)%%$", s = "DODGE" },									-- Arcanum of Protection, Enchant Cloak - Dodge
+	{ p = "^Blocking %+(%d+)%%$", s = "BLOCK" },								-- Enchant Shield - Lesser Block
+	{ p = "^Block %+(%d+)%%$", s = "BLOCK" },									-- older wording of the same, still in the client data
+	{ p = "^Counterweight %+(%d+)%% Attack Speed$", s = "HASTE" },				-- Iron Counterweight
+	{ p = "^Healing and Spell Damage %+(%d+)$", s = "SPELLDMG" },				-- Arcanum of Focus
+	{ p = "^Frost Spell Damage %+(%d+)$", s = "FROSTDMG" },					-- Enchant Weapon - Winter's Might
+	{ p = "^Mana Regen (%d+) per 5 sec%.$", s = "MP5" },						-- Enchant Bracer - Mana Regeneration
+	{ p = "^%+(%d+) Attack Power$", s = "AP" },								-- Zandalar Signet of Might, "of Power" suffix
+
+	--  Random Suffixes  --
+	{ p = "^%+(%d+) Defense$", s = "DEFENSE" },								-- of Defense
+	{ p = "^%+(%d+) Ranged Attack Power$", s = "RAP" },						-- of Marksmanship
+	{ p = "^%+(%d+)%% Dodge$", s = "DODGE" },									-- of Eluding
+	{ p = "^%+(%d+)%% Block$", s = "BLOCK" },									-- of Blocking
+	{ p = "^%+(%d+) Damage and Healing Spells$", s = "SPELLDMG" },				-- of Sorcery
+
+	-- Naxxramas Shoulder Enchants --
+	{ p = "^Healing %+(%d+) and (%d+) mana per 5 sec%.$", s = { "HEAL", "MP5" } },							-- Resilience of the Scourge
+	{ p = "^Stamina %+(%d+) and Armor %+(%d+)$", s = { "STA", "ARMOR" } },									-- Fortitude of the Scourge
+	{ p = "^Attack Power %+(%d+) and %+(%d+)%% Critical Strike$", s = { "AP", "CRIT" } },					-- Might of the Scourge
+	{ p = "^Spell Damage %+(%d+) and %+(%d+)%% Spell Critical Strike$", s = { "SPELLDMG", "SPELLCRIT" } },	-- Power of the Scourge
 
 	-- ZG Enchants --
 	{ p = "%+(%d+) Spell Damage and Healing", s = { "SPELLDMG" } }, -- ZG Caster Shoulder Enchant

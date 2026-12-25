@@ -1,3 +1,38 @@
+# Examiner-K5
+
+An inspect addon for World of Warcraft Classic Era, made for the English 1.14.2 client. This is a modified version of Examiner 1.09.4.
+
+## Credits
+
+- **Aezay** (Earthen Ring EU): original author of Examiner ([WoWInterface](https://www.wowinterface.com/downloads/info7377-Examiner.html), [CurseForge](https://www.curseforge.com/wow/addons/examiner)).
+- **Grome** (Sulfuron), [taxidriveer](https://github.com/taxidriveer/Examiner) on GitHub: the Classic fan update this version is based on.
+- **[Smopraq](https://github.com/Smopraq)**: this version, Examiner-K5.
+- Everyone listed under "Special Thanks" in the original readme below, for translations, patterns and fixes.
+
+## What changed in this version
+
+- Stat reader: reads 16 more Classic Era enchants, more random suffix lines, spell penetration, feral attack power and negative stats.
+- Gear tab: no longer shows "No Enchant" while the item data is still loading.
+- Set bonuses are counted for cached players.
+- Cacher: partial scans no longer overwrite good entries, and players are saved when you switch target quickly.
+- Inspecting: gear that arrives late now loads while the window is open, and inspects made by other addons no longer leave the window empty.
+- Honor is requested only after the inspect answer, so it goes to the right player.
+- Windows and menus work on clients that need the backdrop template.
+
+The new enchant patterns are only in the English language file. The other languages work as they did in 1.09.4.
+
+## Installation
+
+Download the code as a zip, unpack it into `World of Warcraft\_classic_era_\Interface\AddOns`, and name the folder `Examiner`. The addon will not load if the folder is called `Examiner-K5` or `Examiner-K5-main`.
+
+## Licence
+
+The original addon came with no licence file, and its CurseForge page lists it as "All Rights Reserved". The rights to the original code stay with its authors, and no new licence is granted here.
+
+---
+
+The original readme follows.
+
 **Project Status: Inactive**
 
 Fan Update

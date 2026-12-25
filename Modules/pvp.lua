@@ -40,12 +40,16 @@ end
 -- OnInspect
 function mod:OnInspect(unit)
 	mod.rankBar:Hide();
-	ex:RequestHonorData();
+	-- Honor is requested by the core once the inspect is answered, before that we would get the honor of the previous player
 end
 
 -- OnHonorReady
 function mod:OnHonorReady()
 	self:LoadHonorNormal();
+	-- Honor often arrives after the player was cached, so add it to that entry
+	if (self:CanCache()) and (ex.cachedEntry) then
+		ex.cachedEntry.Honor = CopyTable(hd);
+	end
 end
 
 -- ShowTab
@@ -66,9 +70,14 @@ function mod:OnCacheLoaded(entry,unit)
 end
 
 -- OnCache
-function mod:OnCache(entry)
-	if (self:CanCache()) and (next(hd)) then
-		entry.Honor = CopyTable(hd);
+function mod:OnCache(entry,oldEntry)
+	if (self:CanCache()) then
+		if (next(hd)) then
+			entry.Honor = CopyTable(hd);
+		-- Keep the last known honor until we receive it again
+		elseif (oldEntry) then
+			entry.Honor = oldEntry.Honor;
+		end
 	end
 end
 
@@ -188,7 +197,8 @@ mod.rankIcon.texture:SetAllPoints();
 -- Rank Bar
 local rankStart = 0
 local rankEnd = 100
-mod.rankBar = CreateFrame("StatusBar",nil,mod.page);
+local BACKDROP_TEMPLATE = BackdropTemplateMixin and "BackdropTemplate" or nil;
+mod.rankBar = CreateFrame("StatusBar",nil,mod.page,BACKDROP_TEMPLATE);
 mod.rankBar:SetPoint("TOPLEFT",17,-15);
 mod.rankBar:SetWidth(200);
 mod.rankBar:SetHeight(20);
@@ -204,7 +214,7 @@ mod.rankBar.Text = mod.rankBar:CreateFontString(nil,"ARTWORK")
 mod.rankBar.Text:SetFont(GameFontNormal:GetFont(), 13, "OUTLINE")
 mod.rankBar.Text:SetPoint("CENTER",0,0)
 mod.rankBar.Text:SetTextColor(1,1,0);
-mod.rankBar.Border = CreateFrame("Frame", nil, mod.rankBar)
+mod.rankBar.Border = CreateFrame("Frame", nil, mod.rankBar, BACKDROP_TEMPLATE)
 mod.rankBar.Border:SetPoint("TOPLEFT", mod.rankBar, "TOPLEFT", -2, 2)
 mod.rankBar.Border:SetPoint("BOTTOMRIGHT", mod.rankBar, "BOTTOMRIGHT", 2, -2)
 mod.rankBar.Border:SetBackdrop({ 

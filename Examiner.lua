@@ -15,13 +15,26 @@ local info = { Sets = {}, Items = {} };
 local unitStats = {};
 local equippedSlots = {};
 local statTipStats1, statTipStats2 = {}, {};
+local pendingItems = {};	-- ItemIDs of the loaded cache entry, which the client doesn't have data for yet
+local lastInspectRequest = 0;	-- GetTime() of our last inspect request
+local ownInspectCall;		-- Set while we call the inspect functions ourself, so the hooks can tell other addons apart
+local background;			-- The player we left before their inspect answer arrived, saved when it does: { guid, info, time }
+local backgroundStats = {};
 ex.compareStats = {};
+ex.inspectId = 0;			-- Changes on every ClearInspect(), delayed code compares it to know if it's still working on the same player
 ex.unitStats = unitStats;
 ex.info = info;
 
 -- Misc Constants
 local HOOK_DEFAULT_INSPECT = true;	-- Hook Default Inspect Frame -- Az: Disable for debugging
 local DELAYED_INSPECT_TIME = 1;
+local INSPECT_RETRY_TIME = 0.5;		-- Time between rescans, when some of the inspected gear hasn't been received yet
+local INSPECT_RETRY_MAX = 10;
+local INSPECT_TIMEOUT = 1.5;		-- The server can ignore inspect requests, ask again if there is no answer after this time
+local INSPECT_REQUEST_MAX = 5;
+local INSPECT_SLOW_TIME = 5;		-- After that many requests, keep asking at this pace for as long as they are around. The server only answers from very close
+local INSPECT_DISTURB_TIME = 1;		-- Wait this long after another addon used the inspect functions, before asking again
+local CACHE_REFRESH_MAX = 20;		-- Max times a loaded cache entry is refreshed while its items are being received
 local CLASSIFICATION_NAMES = {
 	worldboss = BOSS,
 	rareelite = ITEM_QUALITY3_DESC..ELITE,
@@ -84,13 +97,24 @@ local function Examiner_OnShow(self)
 	self:RegisterEvent("UNIT_PORTRAIT_UPDATE");
 	self:RegisterEvent("UNIT_INVENTORY_CHANGED");
 	self:RegisterEvent("MODIFIER_STATE_CHANGED");
+	-- Hiding stops an unfinished inspect, so resume it
+	if (self.guid) and (not self.inspectReady) and (not self.isSelf) and (self.unitType ~= 1) then
+		if (not self:FindInspectedUnit()) then
+			if (not self.isCacheEntry) then
+				self:InspectFailed();
+			end
+		elseif (not self:CanInspect(self.unit)) then
+			self:SetScript("OnUpdate",self.OnUpdateRange);
+		elseif (not self.isCacheEntry) and (not self.requestDeferred) and (GetTime() - lastInspectRequest > 1) then
+			self:RequestInspect();
+		end
+	end
 end
 
 -- OnHide
 local function Examiner_OnHide(self)
 	self.model.isRotating = nil;
 	self.model.isPanning = nil;
-	self:UnregisterEvent("INSPECT_READY");
 	self:UnregisterEvent("PLAYER_TARGET_CHANGED");
 	self:UnregisterEvent("UNIT_MODEL_CHANGED");
 	self:UnregisterEvent("UNIT_PORTRAIT_UPDATE");
@@ -105,14 +129,21 @@ end
 
 -- OnUpdate -- Only used for units outside inspect range
 local function Examiner_OnUpdate(self,elapsed)
-	if (self:ValidateUnit()) and (CheckInteractDistance(self.unit,3)) then
+	-- We already have their gear, inspecting again would only blank the window
+	if (self.inspectReady) and (self.itemsFound > 0) then
+		self:SetScript("OnUpdate",nil);
+	elseif (self:ValidateUnit()) and (CheckInteractDistance(self.unit,3)) then
 		self:DoInspect(self.unit);
-		-- We do another inspect due to honnor data reporting the last succesful inspect... (needs to find something more elegant)
+		-- We do another request due to honnor data reporting the last succesful inspect... This doesn't clear what is already shown
+		local inspectId = self.inspectId;
 		C_Timer.After(0.5, function()
-			self:DoInspect(self.unit);
+			if (self.inspectId == inspectId) and (self.canInspect) and (self:IsShown()) and (self:ValidateUnit()) then
+				self:RequestInspect();
+			end
 		end)
 	end
 end
+ex.OnUpdateRange = Examiner_OnUpdate;
 
 --------------------------------------------------------------------------------------------------------
 --                                           Event Handling                                           --
@@ -182,12 +213,6 @@ end
 function ex:PLAYER_TARGET_CHANGED(event)
 	if (cfg.autoInspect) and (UnitExists("target")) then
 		self:DoInspect("target");
-			if _G.Details and (UnitIsPlayer("target")) then
-				InspectFrame = Examiner
-				Details:ShowTalentsPanel()
-			elseif _G.Details then
-				DetailsTalentFrame:Hide();
-			end
 	elseif (self.unit == "target") then
 		self.unit = nil;
 		self:SetScript("OnUpdate",nil);
@@ -196,9 +221,18 @@ end
 
 -- Mouseover Unit Changed
 function ex:UPDATE_MOUSEOVER_UNIT(event)
-	self.unit = nil;
-	self:SetScript("OnUpdate",nil);
-	self:UnregisterEvent("UPDATE_MOUSEOVER_UNIT");
+	local isInspected = (self.guid) and (UnitGUID("mouseover") == self.guid);
+	if (self.unit == "mouseover") and (not isInspected) then
+		self.unit = nil;
+		self:SetScript("OnUpdate",nil);
+	end
+	-- Their gear was already received, or it's not a mouseover inspect anymore
+	if (not self.guid) or (self.inspectReady) or (self.unit and self.unit ~= "mouseover") then
+		self:UnregisterEvent("UPDATE_MOUSEOVER_UNIT");
+	-- The mouse left before the gear was received, and is now back on them. Start over
+	elseif (isInspected) and (not self.unit) and (self:IsShown()) then
+		self:DoInspect("mouseover");
+	end
 end
 
 -- Model or Portrait Change
@@ -213,7 +247,7 @@ ex.UNIT_PORTRAIT_UPDATE = ex.UNIT_MODEL_CHANGED;
 -- Rescan Gear on Item Change
 function ex:UNIT_INVENTORY_CHANGED(event,unit)
 	if (self:ValidateUnit() and UnitIsUnit(unit,self.unit) and CheckInteractDistance(self.unit,3)) then
-		self:ScanGear(unit);
+		self:ScanGear(unit,true);
 		self:SendModuleEvent("OnInspectReady",unit,self.guid);
 	end
 end
@@ -230,14 +264,63 @@ end
 
 -- Inspect Ready -- This event will never fire when on a public transport mount for some odd reason
 function ex:INSPECT_READY(event,guid)
-	self:UnregisterEvent("INSPECT_READY");
+	-- The player we inspected just before this one, save them and send the request that waited for this
+	if (background) and (guid == background.guid) and (guid ~= self.guid) then
+		self:CacheBackground();
+		if (self.requestDeferred) then
+			self:RequestInspect();
+		end
+		return;
+	end
+	-- Can be the result of an older request, or one from another addon. Their request replaced the data of ours
+	if (guid) and (guid ~= self.guid) then
+		self:InspectDisturbed();
+		return;
+	end
+	-- Not asked for, or another addon used the inspect functions since we asked, a new request is on its way
+	if (not self.guid) or (self.inspectRequests == 0) or (self.disturbed) then
+		return;
+	-- A repeated answer, caused by a request from another addon
+	elseif (self.inspectReady) then
+		if (self.itemsMissing > 0 or self.itemsFound == 0) and (self:ValidateUnit()) then
+			self:InspectReady(guid);
+		end
+		return;
+	end
+	if (not self:FindInspectedUnit()) then
+		self:InspectFailed();
+		return;
+	end
+	self.inspectReady = true;
+	self.inspectReadyTime = GetTime();
+	-- The saved gear was shown while waiting, the live gear replaces it now
+	if (self.isCacheEntry) then
+		self.isCacheEntry = nil;
+		self.loadedEntry = nil;
+		self.itemsPending = nil;
+		self:UnregisterEvent("GET_ITEM_INFO_RECEIVED");
+	end
+	-- Honor is only asked for now. Before the answer, the client would give us the honor of the previous player
+	if (not self.isSelf) then
+		self.requestedHonorData = nil;
+	end
+	self:RequestHonorData();
 	self:InspectReady(guid);
+end
+
+-- Item Data Received -- Only registered while a loaded cache entry has items the client doesn't have data for
+function ex:GET_ITEM_INFO_RECEIVED(event,itemID,success)
+	if (success) and (pendingItems[itemID]) then
+		self:QueueCacheRefresh(0.1);
+	end
 end
 
 -- INSPECT_HONOR_UPDATE
 function ex:INSPECT_HONOR_UPDATE(event)
-	self:RequestHonorData();
-	self:SendModuleEvent("OnHonorReady");
+	self:UnregisterEvent("INSPECT_HONOR_UPDATE");
+	if (self.requestedHonorData) then
+		self:SendModuleEvent("OnHonorReady");
+	end
 end
 
 -- Achievement Inspection Ready
@@ -335,6 +418,7 @@ ex:SetScript("OnMouseUp",function(self,button) if (self:IsMovable()) then self:S
 
 -- Events
 ex:RegisterEvent("VARIABLES_LOADED");
+ex:RegisterEvent("INSPECT_READY");
 
 -- Close Button
 ex.close = CreateFrame("Button",nil,ex,"UIPanelCloseButton"):SetPoint("TOPRIGHT",-30,-8);
@@ -473,12 +557,89 @@ end
 
 -- Cache Player
 function ex:CachePlayer(override)
+	-- Unit data might not be available yet, don't store entries we cannot show again
+	if (not info.name) or (info.name == UNKNOWNOBJECT) or (not info.classFixed) or (not info.raceFixed) then
+		return;
+	end
 	if (cfg.caching.Core or override) then
-		local entry = ex:GetEntryName();
-		cache[entry] = CopyTable(info);
-		self:SendModuleEvent("OnCache",cache[entry]);
+		local entryName = ex:GetEntryName();
+		local oldEntry = cache[entryName];
+		local entry = CopyTable(info);
+		cache[entryName] = entry;
+		self.cachedEntry = entry;
+		self.cachedItemCount = self.itemsFound;
+		self:SendModuleEvent("OnCache",entry,oldEntry);
 		return true;
 	end
+end
+
+-- Cache the inspected player, but never let an incomplete scan replace a better entry
+function ex:CacheInspected()
+	if (not self.inspectReady and not self.isSelf) or (not info.name) or (self.itemsFound == 0) or (self.disturbed) then
+		return;
+	end
+	local oldEntry = cache[self:GetEntryName()];
+	if (oldEntry) and (oldEntry == self.cachedEntry) then
+		-- Already cached by this inspect, only update it if we didn't lose items since then. Happens if they move away, or another addon inspects
+		if (self.itemsFound < self.cachedItemCount) then
+			return;
+		end
+	elseif (oldEntry) then
+		-- Items without a link are always too incomplete. Items only lacking item data are accepted when we have run out of retries
+		if (self.linksMissing > 0) or (self.itemsMissing > 0 and self.inspectRetries < INSPECT_RETRY_MAX) then
+			return;
+		end
+	end
+	return self:CachePlayer();
+end
+
+-- Loads items and sets from a cache entry, and sums up their stats
+function ex:ScanCachedItems(entry)
+	wipe(unitStats);
+	wipe(info.Sets);
+	wipe(pendingItems);
+	-- Item Slots
+	for slotName, slotId in next, LibGearExam.SlotIDs do
+		local link = entry.Items[slotName];
+		info.Items[slotName] = link;
+		-- GetItemInfo() makes the client request the item, if it doesn't have it
+		if (link) and (not GetItemInfo(link)) then
+			local itemID = tonumber(link:match(LibGearExam.ITEMLINK_PATTERN_ID));
+			if (itemID) then
+				pendingItems[itemID] = true;
+			end
+		end
+		LibGearExam:ScanItemLink(link,unitStats);
+	end
+	-- Sets + Set Bonuses
+	for setName, setEntry in next, entry.Sets do
+		info.Sets[setName] = { count = setEntry.count, max = setEntry.max };
+		LibGearExam:ScanArmorSetBonuses(setName,setEntry.count,unitStats,info.Items);
+	end
+	-- Wait for missing items
+	self.itemsPending = (next(pendingItems) ~= nil);
+	if (self.itemsPending) then
+		self:RegisterEvent("GET_ITEM_INFO_RECEIVED");
+	else
+		self:UnregisterEvent("GET_ITEM_INFO_RECEIVED");
+	end
+end
+
+-- Rescans the loaded cache entry after a delay, so items received since then are included
+function ex:QueueCacheRefresh(delay)
+	if (self.refreshQueued) or (not self.loadedEntry) or (self.refreshCount >= CACHE_REFRESH_MAX) then
+		return;
+	end
+	self.refreshQueued = true;
+	self.refreshCount = (self.refreshCount + 1);
+	local inspectId = self.inspectId;
+	C_Timer.After(delay, function()
+		if (self.inspectId == inspectId) then
+			self.refreshQueued = nil;
+			self:ScanCachedItems(self.loadedEntry);
+			self:SendModuleEvent("OnCacheLoaded",self.loadedEntry,self.unit);
+		end
+	end)
 end
 
 -- Load player from cache
@@ -507,20 +668,8 @@ function ex:LoadPlayerFromCache(entryName)
 			info.sex = entry.sex;
 		end
 	end
-	-- Item Slots
-	for slotName, slotId in next, LibGearExam.SlotIDs do
-		local link = entry.Items[slotName];
-		-- C_Timer.After(0.1, function()
-			-- local link = entry.Items[slotName];	
-		-- end)
-		info.Items[slotName] = link;
-		LibGearExam:ScanItemLink(link,unitStats);
-	end
-	-- Sets + Set Bonuses [NEW]
-	for setName, setEntry in next, entry.Sets do
-		info.Sets[setName] = { count = setEntry.count, max = setEntry.max };
-		LibGearExam:ScanArmorSetBonuses(setName,setEntry.count,unitStats,info.Items);
-	end
+	-- Items & Sets
+	self:ScanCachedItems(entry);
 	-- Sets + Set Bonuses [OLD]
 --	for setName, setEntry in next, entry.Sets do
 --		info.Sets[setName] = { count = setEntry.count, max = setEntry.max };
@@ -540,6 +689,10 @@ function ex:LoadPlayerFromCache(entryName)
 	self:ShowModulePage();
 	-- Modules: OnCacheLoaded
 	self:SendModuleEvent("OnCacheLoaded",entry,self.unit);
+	-- Tooltips can lack lines the first time an item is seen, even when the item itself is known, so always rescan once
+	self.loadedEntry = entry;
+	self.refreshCount = 0;
+	self:QueueCacheRefresh(0.3);
 	return true;
 end
 
@@ -568,7 +721,10 @@ end
 
 -- Normal Open
 function ex:OpenSimple()
-	if (not info.name) then
+	-- Load the current target when opening, as target changes aren't followed while hidden
+	if (not self:IsVisible()) and (cfg.autoInspect) and (UnitIsPlayer("target")) and (UnitGUID("target") ~= self.guid or not self.itemsLoaded) then
+		self:DoInspect("target");
+	elseif (not info.name) then
 		self:DoInspect("player");
 	else
 		self:Display(not self:IsVisible());
@@ -595,6 +751,13 @@ end
 function ex:ClearInspect()
 	INSPECTED_UNIT = nil;
 
+	-- Their answer is still on its way, remember them so they can be saved when it arrives
+	if (self.guid) and (not self.isSelf) and (not self.inspectReady) and (not self.disturbed) and (self.inspectRequests > 0) and (cfg.caching.Core) and (GetTime() - lastInspectRequest < 1) then
+		background = { guid = self.guid, info = CopyTable(info), time = lastInspectRequest };
+	elseif (background) and (GetTime() - background.time >= 1) then
+		background = nil;
+	end
+
 	-- unit specific
 	self.unit = nil;
 	self.guid = nil;
@@ -606,13 +769,39 @@ function ex:ClearInspect()
 	self.itemsLoaded = nil;
 	self.isCacheEntry = nil;
 
-	-- clear inspections
-	ClearInspectPlayer();
+	-- inspect & cache progress
+	self.inspectId = (self.inspectId + 1);
+	self.inspectReady = nil;
+	self.inspectRequests = 0;
+	self.requestDeferred = nil;
+	self.disturbed = nil;
+	self.disturbQueued = nil;
+	self.inspectReadyTime = nil;
+	self.slotsSeen = 0;
+	self.timeoutQueued = nil;
+	self.inspectRetries = 0;
+	self.retryQueued = nil;
+	self.itemsFound, self.itemsMissing, self.linksMissing = 0, 0, 0;
+	self.cachedEntry = nil;
+	self.cachedItemCount = nil;
+	self.loadedEntry = nil;
+	self.refreshQueued = nil;
+	self.itemsPending = nil;
+	wipe(pendingItems);
+	self:UnregisterEvent("GET_ITEM_INFO_RECEIVED");
+
+	-- clear inspections, but not when it would throw away the answer we still wait for
+	if (not background) then
+		ownInspectCall = true;
+		ClearInspectPlayer();
+		ownInspectCall = nil;
+	end
 	if (self.requestedAchievementData) then
 		ClearAchievementComparisonUnit();
 		self.requestedAchievementData = nil;
 	end
 	self.requestedHonorData = nil;
+	self:UnregisterEvent("INSPECT_HONOR_UPDATE");
 
 	-- core
 	wipe(unitStats);
@@ -646,18 +835,211 @@ function ex:InspectReady(guid)
 		-- Scan Gear & Post InspectReady
 		self:ScanGear(unit);
 		-- We rebuild the stats list since all items are not fully loaded. This need to be rewriten, can we use ContinueOnItemLoad(function() ?
+		local inspectId = self.inspectId;
 		C_Timer.After(0.1, function()
-			self:ScanGear(unit);	
+			if (self.inspectId == inspectId) and (self:ValidateUnit()) then
+				self:ScanGear(self.unit);
+				self:ShowModulePage();
+				self:SendModuleEvent("OnInspectReady",self.unit,guid);
+			end
 		end)
 		
 		self:ShowModulePage();
 		self:SendModuleEvent("OnInspectReady",unit,guid);
 		-- Cache
 		if (self.itemsLoaded) then
-			self:CachePlayer();
+			self:CacheInspected();
+		end
+		-- Some gear hasn't been received yet, try again shortly
+		if (self.itemsMissing > 0 or self.itemsFound == 0) and (self.inspectReady or self.isSelf) and (not self.retryQueued) and (self.inspectRetries < INSPECT_RETRY_MAX) then
+			self.retryQueued = true;
+			C_Timer.After(INSPECT_RETRY_TIME, function()
+				if (self.inspectId == inspectId) then
+					self.retryQueued = nil;
+					self.inspectRetries = (self.inspectRetries + 1);
+					self:InspectReady(guid);
+				end
+			end)
 		end
 		-- Reset Vertex Color
 		self:SetBackgroundVertex(unpack(VERTEX_COLOR_NORMAL));
+	end
+end
+
+-- Makes sure we have a valid unit token for the inspected player. If the original was lost, look for another one
+function ex:FindInspectedUnit()
+	if (self:ValidateUnit()) then
+		return true;
+	elseif (not self.guid) then
+		return;
+	end
+	self.unit = self:FindUnitByGUID(self.guid);
+	return (self.unit ~= nil);
+end
+
+-- Returns a unit token for the given guid, if we have one
+function ex:FindUnitByGUID(guid)
+	for i = -1, 40 do
+		local unit = (i == -1 and "target") or (i == 0 and "mouseover") or ("nameplate"..i);
+		if (UnitExists(unit)) and (UnitGUID(unit) == guid) then
+			return unit;
+		end
+	end
+	local group = (IsInRaid() and "raid" or "party");
+	for i = 1, (GetNumGroupMembers() or 0) do
+		if (UnitGUID(group..i) == guid) then
+			return group..i;
+		end
+	end
+end
+
+-- Another addon used the inspect functions, so what the client has now isn't the gear we asked for. Ask again once things are quiet
+function ex:InspectDisturbed()
+	if (not self.guid) or (self.isSelf) or (self.inspectRequests == 0) then
+		return;
+	-- Complete gear that we have had for a while is fine
+	elseif (self.inspectReady) and (self.itemsFound > 0) and (self.itemsMissing == 0) and (GetTime() - (self.inspectReadyTime or 0) > INSPECT_DISTURB_TIME) then
+		return;
+	end
+	self.disturbed = GetTime();
+	if (self.disturbQueued) then
+		return;
+	end
+	self.disturbQueued = true;
+	local inspectId = self.inspectId;
+	local function Retry()
+		if (self.inspectId ~= inspectId) then
+			return;
+		end
+		local wait = (self.disturbed + INSPECT_DISTURB_TIME - GetTime());
+		if (wait > 0.01) then
+			C_Timer.After(wait,Retry);
+			return;
+		end
+		self.disturbQueued = nil;
+		self.disturbed = nil;
+		-- When hidden, OnShow will resume the inspect
+		if (not self:IsShown()) then
+			self.inspectReady = nil;
+		elseif (self.inspectRequests < INSPECT_REQUEST_MAX) and (self:FindInspectedUnit()) and (self:CanInspect(self.unit)) then
+			self.inspectReady = nil;
+			self:RequestInspect();
+		end
+	end
+	C_Timer.After(INSPECT_DISTURB_TIME,Retry);
+end
+
+-- Saves the player we left before their answer arrived. Only complete gear is saved this way
+function ex:CacheBackground()
+	local entry, unit = background.info, self:FindUnitByGUID(background.guid);
+	background = nil;
+	if (not unit) or (not entry.name) or (entry.name == UNKNOWNOBJECT) or (not entry.classFixed) or (not entry.raceFixed) then
+		return;
+	end
+	local items, found = {}, 0;
+	for slotName, slotId in next, LibGearExam.SlotIDs do
+		local link = (GetInventoryItemLink(unit,slotId) or ""):match(LibGearExam.ITEMLINK_PATTERN);
+		if (link) and (GetItemInfo(link)) then
+			items[slotName] = LibGearExam:FixItemStringLevel(link,entry.level);
+			found = (found + 1);
+		elseif (link) or (GetInventoryItemID(unit,slotId)) then
+			return;
+		end
+	end
+	if (found == 0) then
+		return;
+	end
+	entry.Items = items;
+	entry.Sets = {};
+	wipe(backgroundStats);
+	LibGearExam:ScanUnitItems(unit,backgroundStats,entry.Sets);
+	entry.time = time();
+	-- Keep what we cannot know without loading them
+	local entryName = (entry.realm and entry.name.."-"..entry.realm or entry.name);
+	local oldEntry = cache[entryName];
+	entry.iLvlAverage = (oldEntry and oldEntry.iLvlAverage);
+	entry.Honor = (oldEntry and oldEntry.Honor);
+	cache[entryName] = entry;
+	local cacheMod = self:GetModuleFromToken("Cache");
+	if (cacheMod) and (cacheMod.OnCache) then
+		cacheMod:OnCache(entry,oldEntry);
+	end
+end
+
+-- Sends an inspect request for the current unit, and repeats it if it isn't answered
+function ex:RequestInspect()
+	local inspectId = self.inspectId;
+	-- The answer for the previous player is still on its way, and a new request would throw it away. Wait for it, but no longer than a second
+	if (background) and (GetTime() - background.time < 1) then
+		if (not self.requestDeferred) then
+			self.requestDeferred = true;
+			C_Timer.After(background.time + 1 - GetTime(), function()
+				if (self.inspectId == inspectId) and (self.requestDeferred) then
+					background = nil;
+					if (self:ValidateUnit()) then
+						self:RequestInspect();
+					end
+				end
+			end)
+		end
+		return;
+	end
+	background = nil;
+	self.requestDeferred = nil;
+	self.inspectRequests = (self.inspectRequests + 1);
+	ownInspectCall = true;
+	NotifyInspect(self.unit);
+	ownInspectCall = nil;
+	lastInspectRequest = GetTime();
+	-- Our own honor doesn't depend on the answer
+	if (self.isSelf) then
+		self:RequestHonorData();
+	end
+	if (self.isSelf) or (self.timeoutQueued) then
+		return;
+	end
+	self.timeoutQueued = true;
+	local function Timeout()
+		if (self.inspectId ~= inspectId) then
+			return;
+		end
+		-- Another request was sent since, give that one its time
+		local slow = (self.inspectRequests >= INSPECT_REQUEST_MAX);
+		local wait = (lastInspectRequest + (slow and INSPECT_SLOW_TIME or INSPECT_TIMEOUT) - GetTime());
+		if (wait > 0.01) then
+			C_Timer.After(wait,Timeout);
+			return;
+		end
+		self.timeoutQueued = nil;
+		-- When hidden, OnShow will resume the inspect
+		if (self.inspectReady) or (self.isCacheEntry and not slow) or (not self:IsShown()) then
+			return;
+		elseif (self.requestDeferred) or (self.disturbQueued) then
+			return;
+		elseif (self:FindInspectedUnit()) and (self:CanInspect(self.unit)) then
+			-- Still no answer, show what we have saved of them while we keep asking
+			if (self.inspectRequests == INSPECT_REQUEST_MAX) and (not self.isCacheEntry) and (info.name) then
+				self:LoadPlayerFromCache(self:GetEntryName());
+			end
+			self:RequestInspect();
+		else
+			self:InspectFailed();
+		end
+	end
+	C_Timer.After(INSPECT_TIMEOUT,Timeout);
+end
+
+-- Notice when other addons use the inspect functions, as the client only keeps the gear of the last request
+hooksecurefunc("NotifyInspect",function() if (not ownInspectCall) then ex:InspectDisturbed(); end end);
+hooksecurefunc("ClearInspectPlayer",function() if (not ownInspectCall) then ex:InspectDisturbed(); end end);
+
+-- We didn't get the gear, show the cached entry if there is one, and try again if they come into range
+function ex:InspectFailed()
+	if (info.name) then
+		self:LoadPlayerFromCache(self:GetEntryName());
+	end
+	if (self.unit) and (not self:CanInspect(self.unit)) then
+		self:SetScript("OnUpdate",Examiner_OnUpdate);
 	end
 end
 
@@ -730,9 +1112,7 @@ function ex:DoInspect(unit,openFlag)
 		-- Vertex Color = LOADING
 		self:SetBackgroundVertex(unpack(VERTEX_COLOR_LOADING));
 		-- Magic Inspect Supernova
-		self:RegisterEvent("INSPECT_READY");
-		NotifyInspect(unit);
-		lastInspectRequest = GetTime();
+		self:RequestInspect();
 		-- When we call ScanGear here, even before INSPECT_READY. We can sorta force the client into precaching the items.
 		self:ScanGear(unit);
 	end
@@ -755,10 +1135,9 @@ function ex:DoInspect(unit,openFlag)
 			self.modules[cfg.activePage].page:Hide();	-- Az: this is slightly bad to do, what if a module still have data to show? feats still work outside inspect range for example
 		end
 		-- show talents
-		if (openFlag ~= false) and _G.Details and (UnitIsPlayer("target")) and (not self:IsShown()) then
+		if (openFlag ~= false) and (not self:IsShown()) then
     		self:Display();
     		InspectFrame = Examiner
-    		Details:ShowTalentsPanel()
 		end
 		-- Outside range, monitor range and inspect as soon as they are in range
 		if (not CheckInteractDistance(unit,3)) then
@@ -773,15 +1152,45 @@ function ex:DoInspect(unit,openFlag)
 end
 
 -- Scans the Gear
-function ex:ScanGear(unit)
+function ex:ScanGear(unit,gearChanged)
+	-- The client drops inspect data when they move away or someone else is inspected, keep what we have in that case
+	if (not UnitIsUnit(unit,"player")) then
+		local slots = 0;
+		for slotName, slotId in next, LibGearExam.SlotIDs do
+			if (GetInventoryItemLink(unit,slotId) or GetInventoryItemID(unit,slotId)) then
+				slots = (slots + 1);
+			end
+		end
+		if (slots < self.slotsSeen) and (slots == 0 or not gearChanged) then
+			-- We didn't have everything yet, so ask again
+			if (self.inspectReady) then
+				self:InspectDisturbed();
+			end
+			if (self.itemsFound > 0) or (slots == 0) then
+				return;
+			end
+		elseif (self.disturbed) and (self.itemsFound > 0) then
+			return;
+		end
+		self.slotsSeen = slots;
+	end
 	wipe(unitStats);
 	wipe(info.Sets);
 	LibGearExam:ScanUnitItems(unit,unitStats,info.Sets);
+	self.itemsFound, self.itemsMissing, self.linksMissing = 0, 0, 0;
 	for slotName, slotId in next, LibGearExam.SlotIDs do
 		local link = (GetInventoryItemLink(unit,slotId) or ""):match(LibGearExam.ITEMLINK_PATTERN);
 		info.Items[slotName] = LibGearExam:FixItemStringLevel(link,info.level);
 		if (link) then
 			ex.itemsLoaded = true;
+			self.itemsFound = (self.itemsFound + 1);
+			if (not GetItemInfo(link)) then
+				self.itemsMissing = (self.itemsMissing + 1);
+			end
+		-- Slot has an item, but the client cannot give us the link yet
+		elseif (GetInventoryItemID(unit,slotId)) then
+			self.itemsMissing = (self.itemsMissing + 1);
+			self.linksMissing = (self.linksMissing + 1);
 		end
 	end
 end
@@ -794,14 +1203,11 @@ end
 function ex:RequestHonorData()
 	if (self.requestedHonorData) then
 		return;
-	elseif (HasInspectHonorData()) then
-		self:UnregisterEvent("INSPECT_HONOR_UPDATE");
-		self:SendModuleEvent("OnHonorReady");
-	else
-		self.requestedHonorData = true;
-		self:RegisterEvent("INSPECT_HONOR_UPDATE");
-		RequestInspectHonorData();
 	end
+	-- Always ask, HasInspectHonorData() can still be reporting the honor of the previous player
+	self.requestedHonorData = true;
+	self:RegisterEvent("INSPECT_HONOR_UPDATE");
+	RequestInspectHonorData();
 end
 
 -- Requests Achievement Data
@@ -916,7 +1322,7 @@ function ex:ShowModulePage(index)
 	-- when we have a new index
 	if (index) then
 		-- save old page
-		if (cfg.activePage) then
+		if (cfg.activePage) and (cfg.activePage ~= index) then
 			cfg.prevPage = cfg.activePage;
 		end
 		-- toggle page

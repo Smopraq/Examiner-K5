@@ -20,7 +20,7 @@ local StatEntryOrder = {
 	{ [0] = PLAYERSTAT_BASE_STATS, "STR", "AGI", "STA", "INT", "SPI", "ARMOR", "MASTERY" },
 	{ [0] = HEALTH.." & "..MANA, "HP", "MP", "HP5", "MP5" },
 	{ [0] = PLAYERSTAT_SPELL_COMBAT.." "..STATS_LABEL:gsub(":",""), "SPELLDMG", "HEAL", "ARCANEDMG", "FIREDMG", "NATUREDMG", "FROSTDMG", "SHADOWDMG", "HOLYDMG", "SPELLCRIT", "SPELLHIT", "SPELLHASTE", "SPELLPENETRATION" },
-	{ [0] = MELEE.." & "..RANGED, "AP", "RAP", "CRIT", "HIT", "HASTE", "ARMORPENETRATION", "EXPERTISE", "WPNDMG", "RANGEDDMG", "DAGGERSKILL", "ONEAXESKILL", "TWOAXESKILL", "ONESWORDSKILL", "TWOSWORDSKILL", "ONEMACESKILL", "TWOMACESKILL", "BOWSKILL", "GUNSSKILL", "CROSSBOWSKILL" },
+	{ [0] = MELEE.." & "..RANGED, "AP", "RAP", "APFERAL", "CRIT", "HIT", "HASTE", "ARMORPENETRATION", "EXPERTISE", "WPNDMG", "RANGEDDMG", "DAGGERSKILL", "ONEAXESKILL", "TWOAXESKILL", "ONESWORDSKILL", "TWOSWORDSKILL", "ONEMACESKILL", "TWOMACESKILL", "BOWSKILL", "GUNSSKILL", "CROSSBOWSKILL" },
 	{ [0] = PLAYERSTAT_DEFENSES, "DEFENSE", "DODGE", "PARRY", "BLOCK", "BLOCKVALUE", "RESILIENCE", "PVPPOWER" },
 };
 
@@ -80,26 +80,13 @@ mod.OnInspect = mod.OnInspectReady;
 
 -- OnCacheLoaded
 function mod:OnCacheLoaded(entry,unit)
-	-- Az: Add "iLvlAverage" to old entries if none exist, maybe one day I will remove this
-	if (not entry.iLvlAverage) then
-		local numItems = (#LibGearExam.Slots - 2); -- Ignore Tabard + Shirt, hence minus 2
-		local iLvlTotal = 0;
-		for slotName, link in next, entry.Items do
-			if (slotName ~= "TabardSlot") and (slotName ~= "ShirtSlot") then
-				local itemLevel = GetDetailedItemLevelInfo(link);
-				if (itemLevel) then
-					if (slotName == "MainHandSlot") and (not entry.Items.SecondaryHandSlot) then
-						itemLevel = (itemLevel * 2);
-					end
-					iLvlTotal = (iLvlTotal + itemLevel);
-				end
-			end
-		end
-		entry.iLvlAverage = (iLvlTotal / numItems);
-	end
 	-- Show stuff
 	self:HasData(true);
 	self:InitDetails();
+	-- Add or correct "iLvlAverage" of the entry, but only when all items are available, otherwise it would be too low
+	if (not ex.itemsPending) then
+		entry.iLvlAverage = ex.info.iLvlAverage;
+	end
 	self:BuildShownList();
 end
 

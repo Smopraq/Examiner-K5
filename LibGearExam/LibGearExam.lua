@@ -1,4 +1,4 @@
-local REVISION = 8;
+local REVISION = 9;
 if (type(LibGearExam) == "table") and (LibGearExam.revision and LibGearExam.revision >= REVISION) then
 	return;
 end
@@ -193,6 +193,38 @@ LGE.StatRatingBaseTable = {
 };
 
 --------------------------------------------------------------------------------------------------------
+--                                           Scanner Helpers                                          --
+--------------------------------------------------------------------------------------------------------
+
+-- Newer clients show an enchant as "Enchanted: <enchant>", older ones show just the enchant. We remove the prefix, so the same patterns work on both
+local ENCHANT_PREFIX = (type(ENCHANTED_TOOLTIP_LINE) == "string") and ENCHANTED_TOOLTIP_LINE:match("^(.-)%%s$");
+if (ENCHANT_PREFIX == "") then
+	ENCHANT_PREFIX = nil;
+end
+
+-- Removes the enchant prefix from a line, if it has one
+local function StripEnchantPrefix(text)
+	if (ENCHANT_PREFIX) and (text:sub(1,#ENCHANT_PREFIX) == ENCHANT_PREFIX) then
+		return text:sub(#ENCHANT_PREFIX + 1);
+	end
+	return text;
+end
+
+-- Removes color codes, commas and trailing spaces from a line, to simplify pattern matching
+local function CleanLineText(text)
+	text = text:gsub("|c%x%x%x%x%x%x%x%x",""):gsub("|r",""):gsub(",",""):gsub("%s+$","");
+	return StripEnchantPrefix(text);
+end
+
+-- Clears the scanner tip. A tip can only be given an item while it has an owner, so make sure it didn't lose it
+local function ResetTip(tip)
+	if (not tip:IsOwned(UIParent)) then
+		tip:SetOwner(UIParent,"ANCHOR_NONE");
+	end
+	tip:ClearLines();
+end
+
+--------------------------------------------------------------------------------------------------------
 --           Scan all items & set bonuses on given [unit] - Make sure the tables are reset            --
 --------------------------------------------------------------------------------------------------------
 function LGE:ScanUnitItems(unit,statTable,setTable)
@@ -202,7 +234,7 @@ function LGE:ScanUnitItems(unit,statTable,setTable)
 	-- Check all item slots
 	for _, slotName in ipairs(self.Slots) do
 		-- Set New Item Tip
-		self.Tip:ClearLines();
+		ResetTip(self.Tip);
 		self.Tip:SetInventoryItem(unit,self.SlotIDs[slotName]);
 		local lastSetName;
 		local lastBonusCount = 1;
@@ -250,7 +282,7 @@ end
 function LGE:ScanItemLink(itemLink,statTable)
 	if (itemLink) then
 		-- Set Link
-		self.Tip:ClearLines();
+		ResetTip(self.Tip);
 		self.Tip:SetHyperlink(itemLink);
 		-- Check Lines
 		for i = 2, self.Tip:NumLines() do
@@ -272,23 +304,27 @@ function LGE:ScanArmorSetBonuses(setName,setCount,statTable,itemTable)
 --AzMsg("|2[ScanArmorSetBonuses]");
 	for slotName, itemLink in next, itemTable do
 		-- Set Link
-		self.Tip:ClearLines();
+		ResetTip(self.Tip);
 		self.Tip:SetHyperlink(itemLink);
 		-- Check Lines
 		for i = 2, self.Tip:NumLines() do
-			local text = _G["LibGearExamTipTextLeft"..i]:GetText();
-			local setFound = text:match(self.SetNamePattern);
+			local text = CleanLineText(_G["LibGearExamTipTextLeft"..i]:GetText() or "");
+			local setFound, ownCount = text:match(self.SetNamePattern);
 			if (setName == setFound) then
 --AzMsg("set pattern match = "..setFound);
+				ownCount = (tonumber(ownCount) or 0);
 				for n = i + 1, self.Tip:NumLines() do
-					local text = _G["LibGearExamTipTextLeft"..n]:GetText();
-					local setBonusIndex = tonumber(text:match(self.SetBonusTokenInactive));		-- lines are always formatted as inactive when not inspecting a player directly (az: unless you're wearing exactly this set?)
+					local text = CleanLineText(_G["LibGearExamTipTextLeft"..n]:GetText() or "");
+					local setBonusIndex = tonumber(text:match(self.SetBonusTokenInactive));		-- lines are formatted as inactive when not inspecting a player directly, unless you are wearing enough of this set yourself
 					if (setBonusIndex) then
 						if (setBonusIndex > setCount) then
 --AzMsg("  quit here as we have gone too far | |2line = "..text);
 							return;
 						end
 --AzMsg("  match on bonus "..setBonusIndex.." @ set = "..setName.." | |2line = "..text);
+						self:ScanLineForPatterns(text,statTable);
+					-- Bonuses we have active ourself has no index, but it cannot be higher than the number of set items we wear, so they also have it if they wear at least as many
+					elseif (setCount >= ownCount) and (text:find(self.SetBonusTokenActive)) then
 						self:ScanLineForPatterns(text,statTable);
 					end
 				end
@@ -303,12 +339,14 @@ end
 function LGE:DoLineNeedScan(tipLine,scanSetBonuses)
 	-- Init Line
 	local text = tipLine:GetText();
+	if (not text) then
+		return;
+	end
 	local color = text:match("^(|c%x%x%x%x%x%x%x%x)");		-- look for color code at the start of line
-	text = text:gsub("|c%x%x%x%x%x%x%x%x",""):gsub(",","");	-- remove all color coding, to simplify pattern matching
-	local r, g, b = tipLine:GetTextColor();
-	r, g, b = ceil(r * 255), ceil(g * 255), ceil(b * 255);	-- some lines don't use color codes, but store color in the text widget itself
-	-- Always *Skip* Gray Lines
-	if (r == 128 and g == 128 and b == 128) or (color == "|cff808080") then
+	text = CleanLineText(text);								-- remove all color coding, to simplify pattern matching
+	local r, g, b = tipLine:GetTextColor();					-- some lines don't use color codes, but store color in the text widget itself
+	-- Always *Skip* Gray Lines -- The client doesn't return the exact color values that were set, so allow them to be a little off
+	if (abs(r - 0.5) < 0.02 and abs(g - 0.5) < 0.02 and abs(b - 0.5) < 0.02) or (color == "|cff808080") then
 		return false, text;
 	-- Active Set Bonuses (Must be checked before green color check)
 	elseif (not scanSetBonuses and text:find(self.SetBonusTokenActive)) then
@@ -317,10 +355,13 @@ function LGE:DoLineNeedScan(tipLine,scanSetBonuses)
 	elseif (text:find(self.ItemUseToken)) then
 		return false, text;
 	-- Always *Scan* Green Lines
-	elseif (r == 0 and g == 255 and b == 0) or (color == "|cff00ff00") then
+	elseif (r < 0.02 and g > 0.98 and b < 0.02) or (color == "|cff00ff00") then
 		return true, text;
-	-- Should Match: Normal +Stat, Base Item Armor, Block Value on Shields
-	elseif (text:find("^[+-]?%d+ [^%d]")) then
+	-- Should Match: Normal +Stat, Base Item Armor, Block Value on Shields -- Stats from random suffixes are not green, so "+1% Dodge" must pass here too
+	elseif (text:find("^[+-]?%d+%%? [^%d]")) then
+		return true, text;
+	-- Stat lines which has the value last, such as "Dodge +1%", in case they are not green
+	elseif (text:find(" [+-]%d+%%?$")) then
 		return true, text;
 	-- Lazy hack for French clients to detect armor value (e.g Armure : 50)
 	elseif (text:find("^(%a+) (%p)")) then
@@ -334,15 +375,37 @@ end
 --------------------------------------------------------------------------------------------------------
 --                                 Checks a Single Line for Patterns                                  --
 --------------------------------------------------------------------------------------------------------
-function LGE:ScanLineForPatterns(text,statTable)
+-- Cache of the stats found in the lines we have already checked. Each entry is { stat1, value1, stat2, value2, ... } or false if the line has no stats
+-- A line always gives the same result, and the same gear is scanned many times, so this way a line is only run through all the patterns once
+local lineCache = {};
+local lineCacheCount = 0;
+local lineCachePatterns;
+local LINE_CACHE_MAX = 2000;
+
+-- Adds a stat and its value to the "found" table of a line
+local function AddFoundStat(found,statName,value)
+	value = tonumber(value);
+	if (not value) then
+		return found;
+	end
+	found = (found or {});
+	found[#found + 1] = statName;
+	found[#found + 1] = value;
+	return found;
+end
+
+-- Runs a line through all patterns. Returns the table of found stats, or false if there were none. Second return is true if an alert pattern matched
+local function MatchLinePatterns(self,text)
+	local found, hasAlert = false, false;
 	for index, pattern in ipairs(self.Patterns) do
 		local pos, _, value1, value2, value3 = text:find(pattern.p);
 		if (pos) and (value1 or pattern.v) then
 --pattern.uses = (pattern.uses or 0) + 1;
 			-- Pattern Debugging -> Find obsolete patterns put on alert
 			if (pattern.alert) and (Examiner) then
+				hasAlert = true;
 				local _, link = self.Tip:GetItem();
-				link = link:match(self.ITEMLINK_PATTERN);
+				link = (link or ""):match(self.ITEMLINK_PATTERN);
 				AzMsg("|2Examiner Scan Alert:|r Please report the following to author.");
 				AzMsg(format("index = |1%d|r, unit = |1%s|r.",index,tostring(Examiner.info.name)));
 				AzMsg(format("text = |1%s|r",text));
@@ -351,21 +414,51 @@ function LGE:ScanLineForPatterns(text,statTable)
 			end
 			-- Add to stat
 			if (type(pattern.s) == "string") then
-				statTable[pattern.s] = (statTable[pattern.s] or 0) + (value1 or pattern.v);
+				found = AddFoundStat(found,pattern.s,value1 or pattern.v);
 			elseif (type(pattern.s) == "table") then
 				for statIndex, statName in ipairs(pattern.s) do
 					if (type(pattern.v) == "table") then
-						statTable[statName] = (statTable[statName] or 0) + (pattern.v[statIndex]);
+						found = AddFoundStat(found,statName,pattern.v[statIndex]);
 					-- Az: This is a bit messy, only supports 2 now, needs to make it dynamic and support as many extra values as needed
 					elseif (statIndex == 3) and (value3) then
-						statTable[statName] = (statTable[statName] or 0) + (value3);
+						found = AddFoundStat(found,statName,value3);
 					elseif (statIndex == 2) and (value2) then
-						statTable[statName] = (statTable[statName] or 0) + (value2);
+						found = AddFoundStat(found,statName,value2);
 					else
-						statTable[statName] = (statTable[statName] or 0) + (value1 or pattern.v);
+						found = AddFoundStat(found,statName,value1 or pattern.v);
 					end
 				end
 			end
+		end
+	end
+	return found, hasAlert;
+end
+
+function LGE:ScanLineForPatterns(text,statTable)
+	-- The cache is only valid for the pattern table it was made from
+	if (lineCachePatterns ~= self.Patterns) then
+		wipe(lineCache);
+		lineCacheCount = 0;
+		lineCachePatterns = self.Patterns;
+	end
+	-- Find the stats of this line. Lines hitting an alert pattern are not cached, so they keep showing their alert
+	local found = lineCache[text];
+	if (found == nil) then
+		local hasAlert;
+		found, hasAlert = MatchLinePatterns(self,text);
+		if (not hasAlert) then
+			if (lineCacheCount >= LINE_CACHE_MAX) then
+				wipe(lineCache);
+				lineCacheCount = 0;
+			end
+			lineCache[text] = found;
+			lineCacheCount = (lineCacheCount + 1);
+		end
+	end
+	-- Add to stats
+	if (found) then
+		for i = 1, #found, 2 do
+			statTable[found[i]] = (statTable[found[i]] or 0) + found[i + 1];
 		end
 	end
 end
@@ -486,23 +579,59 @@ end
 --                                          Helper Functions                                          --
 --------------------------------------------------------------------------------------------------------
 
+-- The tip of this item has no stat lines, so with an enchant added to its link, the enchant will be the second line
+local ENCHANT_TIP_ITEM = 20768;
+GetItemInfo(ENCHANT_TIP_ITEM);	-- makes the client request the item, if it doesn't have it
+
+-- Finds the enchant line of an item, as the one line its tip has, which the tip of the same item without the enchant doesn't have
+local enchantTipLines = {};
+local function FindEnchantLine(self,link)
+	local itemString = (link:match(self.ITEMLINK_PATTERN) or link);
+	local plainString, count = itemString:gsub("^(item:%d+:)%d+","%1");
+	if (count == 0) then
+		return;
+	end
+	ResetTip(self.Tip);
+	self.Tip:SetHyperlink(itemString);
+	local numLines = self.Tip:NumLines();
+	for i = 2, numLines do
+		enchantTipLines[i] = _G["LibGearExamTipTextLeft"..i]:GetText();
+	end
+	ResetTip(self.Tip);
+	self.Tip:SetHyperlink(plainString);
+	local enchantName;
+	if (numLines >= 2) and (self.Tip:NumLines() == numLines - 1) then
+		for i = 2, numLines do
+			if (enchantTipLines[i] ~= _G["LibGearExamTipTextLeft"..i]:GetText()) then
+				enchantName = enchantTipLines[i];
+				break;
+			end
+		end
+	end
+	wipe(enchantTipLines);
+	return enchantName;
+end
+
 -- Get Enchant Info -- Returns the EnchantID and the EnchantName
 function LGE:GetEnchantInfo(link)
 	local id = tonumber(link:match(LGE.ITEMLINK_PATTERN_ENCHANT));
-	-- Prepare basic item with enchant
-	if (id == nil  or id == "") then
+	if (not id) or (id == 0) then
 		return;
 	end
-	local link = "item:20768:"..id..":" -- Item needs to have only one line
-	-- Set Link
-	self.Tip:ClearLines();
-	self.Tip:SetHyperlink(link);
-	local enchantName = LibGearExamTipTextLeft2:GetText();
+	-- Prepare basic item with enchant
+	ResetTip(self.Tip);
+	self.Tip:SetHyperlink("item:"..ENCHANT_TIP_ITEM..":"..id..":");
+	local enchantName = (self.Tip:NumLines() >= 2) and LibGearExamTipTextLeft2:GetText();
+	-- No enchant line if the client hasn't got the basic item yet, look for it on the real item instead
+	if (not enchantName) or (enchantName == "") or (enchantName == ITEM_OPENABLE) then
+		enchantName = FindEnchantLine(self,link);
+	end
+	-- The item is enchanted, even when we cannot get the name of it right now
 	if (not enchantName) or (enchantName == "") then
-		return;
+		return id, (ENSCRIBE or "Enchant").." "..id;
 	end
 	-- return
-	return id, enchantName;
+	return id, StripEnchantPrefix(enchantName);
 end
 
 -- Get Gem Info -- Number of returns will match number of sockets in item. Value will be gemLink if gemmed, and "EMPTY_SOCKET_<color>" global when gem is missing

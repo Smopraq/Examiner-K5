@@ -18,6 +18,7 @@ local frmTimer = CreateFrame("Frame");
 local DELAYED_AMOUNT = 0.5;		-- Increase this if delay is not long enough to cache all items. Az: Perhaps dynamically get this value from a multiplical of latency in GetNetStats()?
 local applyDelay = false;
 local delayTimer;
+local inspectId;
 
 --------------------------------------------------------------------------------------------------------
 --                                           Module Scripts                                           --
@@ -28,9 +29,10 @@ function mod:OnInspect(unit,guid)
 end
 
 function mod:OnInspectReady(unit,guid)
-	if (applyDelay) then
+	if (applyDelay) and (ex.inspectReady) then
 		applyDelay = false;
 		delayTimer = 0;
+		inspectId = ex.inspectId;
 		frmTimer:Show();
 	end
 end
@@ -43,7 +45,10 @@ local function OnUpdate(self,elapsed)
 	delayTimer = (delayTimer + elapsed);
 	if (delayTimer >= DELAYED_AMOUNT) then
 		self:Hide();
-		ex:InspectReady(ex.guid);
+		-- Skip if another player was inspected or loaded since
+		if (ex.inspectId == inspectId) then
+			ex:InspectReady(ex.guid);
+		end
 	end
 end
 

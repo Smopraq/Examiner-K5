@@ -51,7 +51,7 @@ local RACE_COORD = {
 local CacheFilterOkayFunc = function(text) cfg.cacheFilter = text; mod:BuildCacheList(); ex:SendModuleEvent("OnConfigChanged","cacheFilter",text); end
 
 -- Page: OnShow
-mod.page:SetScript("OnShow",function(self) if (#activeCacheList == 0) then mod:BuildCacheList(); end end);
+mod.page:SetScript("OnShow",function(self) mod:BuildCacheList(); end);
 
 -- HOOK: Slash Command "clearcache"
 local oldClearCacheFunc = ex.slashCommands.clearcache;
@@ -86,9 +86,13 @@ function mod:OnButtonClick(frame,button)
 end
 
 -- OnCache -- Clear the cache list if this page isn't shown, to invalidate it
+-- The build is delayed, as modules after this one have yet to add their data to the entry
 function mod:OnCache(entry)
 	if (self:IsShown()) then
-		self:BuildCacheList();
+		if (not self.buildQueued) then
+			self.buildQueued = true;
+			C_Timer.After(0, function() self.buildQueued = nil; self:BuildCacheList(); end);
+		end
 	else
 		wipe(activeCacheList);
 	end
@@ -107,37 +111,31 @@ local function GetTableEntries(t)
 	return count;
 end
 
--- Is the given value in the table?
-local function IndexOf(t,value)
-	for index, v in ipairs(t) do
-		if (v == value) then
-			return index;
-		end
-	end
-end
-
 -- Deletes all entries
 local function DeleteAllCache()
 	wipe(cache);
 	mod:BuildCacheList();
 end
 
--- Deletes all the shown entries
-local function DeleteShownCache()
-	for index, entryName in ipairs(activeCacheList) do
-		cache[entryName] = nil;
-	end
+-- Asks to delete either the shown or hidden entries
+-- The names are collected before asking, as the shown list can change or be emptied while the dialog is open
+local function AskDeleteEntries(hidden)
 	mod:BuildCacheList();
-end
-
--- Deletes all the hidden entries
-local function DeleteHiddenCache()
+	local shown, names = {}, {};
+	for index, entryName in ipairs(activeCacheList) do
+		shown[entryName] = true;
+	end
 	for entryName in next, cache do
-		if (not IndexOf(activeCacheList,entryName)) then
-			cache[entryName] = nil;
+		if (hidden and not shown[entryName]) or (not hidden and shown[entryName]) then
+			names[#names + 1] = entryName;
 		end
 	end
-	mod:BuildCacheList();
+	AzDialog:Show("Sure you want to delete the |cffffff80"..#names.."|r "..(hidden and "hidden" or "shown").." cache entries?",nil,function()
+		for index, entryName in ipairs(names) do
+			cache[entryName] = nil;
+		end
+		mod:BuildCacheList();
+	end);
 end
 
 --------------------------------------------------------------------------------------------------------
@@ -146,9 +144,7 @@ end
 
 -- Menu Init Items
 function mod.MenuInit(parent,list)
-	if (mod:IsShown()) then
-		mod:BuildCacheList();
-	end
+	mod:BuildCacheList();	-- The list is emptied when someone is cached while on another page
 	-- filter
 	local tbl = list[#list + 1]; tbl.text = "Filter"; tbl.header = 1;
 	tbl = list[#list + 1]; tbl.text = "Set Filter..."; tbl.value = 1;
@@ -184,9 +180,9 @@ function mod.MenuSelect(parent,entry)
 	elseif (entry.value == 2) then
 		AzDialog:Show("Are you sure you want to delete |cffffff80"..GetTableEntries(cache).."|r cached entries?",nil,DeleteAllCache);
 	elseif (entry.value == 3) then
-		AzDialog:Show("Sure you want to delete the |cffffff80"..#activeCacheList.."|r shown cache entries?",nil,DeleteShownCache);
+		AskDeleteEntries(false);
 	elseif (entry.value == 4) then
-		AzDialog:Show("Sure you want to delete the |cffffff80"..(GetTableEntries(cache) - #activeCacheList).."|r hidden cache entries?",nil,DeleteHiddenCache);
+		AskDeleteEntries(true);
 	end
 	-- Rebuild Cache List
 	if (entry.value ~= 1) then
@@ -226,7 +222,7 @@ local function CacheEntry_OnEnter(self,motion)
 	local entry = cache[self.entryName];
 	GameTooltip:SetOwner(self,"ANCHOR_RIGHT");
 	-- Init Text & Colors
-	local color = CLASS_COLORS[entry.classFixed];
+	local color = CLASS_COLORS[entry.classFixed] or NORMAL_FONT_COLOR;
 	local classText = ("|cff%.2x%.2x%.2x%s|r"):format(color.r*255,color.g*255,color.b*255,entry.class);
 	color = GetQuestDifficultyColor(entry.level ~= -1 and entry.level or 500);
 	local level = ("|cff%.2x%.2x%.2x%s|r"):format(color.r*255,color.g*255,color.b*255,entry.level ~= -1 and entry.level or "??");
@@ -270,7 +266,7 @@ local function UpdateShownItems(self)
 		if (activeCacheList[index]) then
 			local entryName = activeCacheList[index];
 			local entry = cache[entryName];
-			local color = CLASS_COLORS[entry.classFixed];
+			local color = CLASS_COLORS[entry.classFixed] or NORMAL_FONT_COLOR;
 
 			button.entryName = entryName;
 			button.name:SetFormattedText("|cffffffff%s|r %s%s",(entry.level ~= -1 and entry.level or "??"),entry.name,entry.realm and "|cffffff00*" or "");
@@ -309,7 +305,7 @@ local function IncludeFilteredEntry(entry,filter,lvlMin,lvlHyphen,lvlMax)
 	include = (include) and (not cfg.cacheShowAlts or cfg.cacheShowAlts and entry.isSelf);
 	-- List Pattern
 	for type, string in next, filterList do
-		include = (include) and (entry[type]) and (tostring(entry[type]):lower():gsub(" ",""):match(string));
+		include = (include) and (entry[type]) and (tostring(entry[type]):lower():gsub(" ",""):find(string,1,true));
 	end
 	-- Level Match
 	if (lvlMin and lvlMax) then
@@ -320,7 +316,7 @@ local function IncludeFilteredEntry(entry,filter,lvlMin,lvlHyphen,lvlMax)
 		include = (include) and (entry.level == lvlMin);
 	end
 	-- Name Match & Return
-	return (include) and (entry.name:lower():find(filter));
+	return (include) and (entry.name:lower():find(filter,1,true));
 end
 
 -- Build the table used to display the cache (display table)
@@ -328,6 +324,7 @@ function mod:BuildCacheList()
 	-- We're padding the filter with spaces to fix some pattern matching
 	local filter = (" "..cfg.cacheFilter.." ");
 	-- Filter List
+	wipe(filterList);
 	for type, string in filter:gmatch(listPattern) do
 		filterList[type] = string:lower();
 	end

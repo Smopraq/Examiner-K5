@@ -12,6 +12,12 @@ local dialogs = AzDialog.dialogs;
 local backdrop = { bgFile="Interface\\ChatFrame\\ChatFrameBackground", edgeFile="Interface\\Buttons\\WHITE8X8", edgeSize = 3, insets = { left = 2, right = 2, top = 2, bottom = 2 } };
 local backdropEdit = { bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 2, insets = { left = 0, right = 0, top = 0, bottom = 0 } }
 
+-- On clients where BackdropTemplateMixin exists, Frame/EditBox no longer
+-- natively support SetBackdrop; it must be requested via the
+-- "BackdropTemplate" inherited template. On older clients this global
+-- doesn't exist and nil is passed instead, keeping old behavior intact.
+local BACKDROP_TEMPLATE = BackdropTemplateMixin and "BackdropTemplate" or nil;
+
 --------------------------------------------------------------------------------------------------------
 --                                         Create the Dialog                                          --
 --------------------------------------------------------------------------------------------------------
@@ -37,7 +43,7 @@ end
 -- Creates a Dialog
 local function CreateDialog()
 	local index = (#dialogs + 1);
-	local f = CreateFrame("Frame",nil,UIParent);
+	local f = CreateFrame("Frame",nil,UIParent,BACKDROP_TEMPLATE);
 	f:SetSize(340,88);
 	f:SetBackdrop(backdrop);
 	f:SetBackdropColor(0.1,0.22,0.35,1.0);
@@ -51,7 +57,7 @@ local function CreateDialog()
 
 	f.header = f:CreateFontString(nil,"ARTWORK","GameFontHighlight");
 
-	f.edit = CreateFrame("EditBox",nil,f);
+	f.edit = CreateFrame("EditBox",nil,f,BACKDROP_TEMPLATE);
 	f.edit:SetHeight(24);
 	f.edit:SetPoint("TOPLEFT",12,-28);
 	f.edit:SetPoint("TOPRIGHT",-12,-28);

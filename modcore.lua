@@ -187,30 +187,33 @@ function ModuleCore:HasButton(value)
 end
 
 -- Backdrop
-local backdrop = {
+local Backdrop = {
 	bgFile = "Interface\\Buttons\\WHITE8X8",
 	edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
 	tile = true,
 	tileSize = 16,
 	edgeSize = 16,
 	insets = { left = 4, right = 4, top = 4, bottom = 4 },
---	backdropColor = CreateColor(0.06,0.132,0.21,0.7),
---	backdropBorderColor = CreateColor(0.7,0.7,0.8,1),
 	backdropColor = CreateColor(0.06,0.132,0.21,0.7),
 	backdropBorderColor = CreateColor(0.7,0.7,0.8,0.2),
 };
-ModuleCore.backdrop = backdrop;
+ModuleCore.backdrop = Backdrop;
+
+-- On clients where BackdropTemplateMixin exists, Frame no longer natively
+-- supports SetBackdrop/SetBackdropColor/etc; it has to be requested via the
+-- "BackdropTemplate" inherited template instead. On older clients (native
+-- vanilla 1.12/1.13.x) this global doesn't exist, so we pass nil and the
+-- frame keeps working exactly as before.
+local BACKDROP_TEMPLATE = BackdropTemplateMixin and "BackdropTemplate" or nil;
 
 -- Creates a Default Module Page
 function ModuleCore:CreatePage(full,header)
-	local page = CreateFrame("Frame",nil,ex.model);
+	local page = CreateFrame("Frame",nil,ex.model,BACKDROP_TEMPLATE);
 	page:SetSize(full and 320 or 235,full and 330 or 288);
 	page:SetPoint("TOP");
-
-	page:SetBackdrop(backdrop);
-	page:SetBackdropColor(backdrop.backdropColor:GetRGBA());
-	page:SetBackdropBorderColor(backdrop.backdropBorderColor:GetRGBA());
-
+	page:SetBackdrop(Backdrop);
+	page:SetBackdropColor(Backdrop.backdropColor:GetRGBA());
+	page:SetBackdropBorderColor(Backdrop.backdropBorderColor:GetRGBA());
 	page:Hide();
 	if (header) then
 		page.header = page:CreateFontString(nil,"ARTWORK");

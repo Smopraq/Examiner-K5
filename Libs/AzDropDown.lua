@@ -57,6 +57,12 @@ AzDropDown.vers = REVISION;
 local menu;					-- only one dropdown menu exists globally that is shared across all created dropdowns
 local storage = {};			-- storage for empty tables that will be recycled for the "initFunc" list parameter
 
+-- On clients where BackdropTemplateMixin exists, Frame no longer natively
+-- supports SetBackdrop; it must be requested via the "BackdropTemplate"
+-- inherited template. On older clients this global doesn't exist and nil
+-- is passed instead, which keeps the old behavior intact.
+local BACKDROP_TEMPLATE = BackdropTemplateMixin and "BackdropTemplate" or nil;
+
 local backdrop = {
 	bgFile = "Interface\\Buttons\\WHITE8X8",
 	edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
@@ -300,7 +306,7 @@ end
 
 -- Creates the DropDown menu with item buttons and scrollbar
 local function CreateDropDownMenu()
-	menu = CreateFrame("Frame",nil,nil);
+	menu = CreateFrame("Frame",nil,nil,BACKDROP_TEMPLATE);
 
 	menu:SetToplevel(true);
 	menu:SetClampedToScreen(true);
@@ -394,7 +400,7 @@ function AzDropDown:CreateDropDown(parent,width,initFunc,selectValueFunc,isAutoS
 		return;
 	end
 
-	local dd = CreateFrame("Frame",nil,parent);
+	local dd = CreateFrame("Frame",nil,parent,BACKDROP_TEMPLATE);
 	dd:SetSize(abs(width),24);
 
 	dd.button = CreateFrame("Button",nil,dd);
