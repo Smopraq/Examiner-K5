@@ -1,7 +1,7 @@
 ## Interface: 11305
-## Version: Classic Fan Update (1.09.4)
-## Title: Examiner
-## Author: Aezay (Earthen Ring EU), Grome (Sulfuron)
+## Version: 1.09.4-K5.1
+## Title: Examiner-K5
+## Author: Aezay (Earthen Ring EU), Grome (Sulfuron), Smopraq
 ## Notes: Advanced Inspection Mod of Gear and Honor.
 ## SavedVariables: Examiner_Config, Examiner_Cache
 ## OptionalDeps: Details

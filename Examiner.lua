@@ -1,7 +1,8 @@
 local gtt = GameTooltip;
 
 -- Create Examiner Frame
-local modName = ...;
+local addonName = ...;	-- Name of the addon folder, used for display and metadata
+local modName = "Examiner";	-- Name of the global frame, which other files and addons refer to
 local ex = CreateFrame("Frame",modName,UIParent);
 
 -- Global Chat Message Function
@@ -74,8 +75,8 @@ ex.options = {
 };
 
 -- Binding Name
-BINDING_HEADER_EXAMINER = modName;
-BINDING_NAME_EXAMINER_OPEN = "Open "..modName;
+BINDING_HEADER_EXAMINER = addonName;
+BINDING_NAME_EXAMINER_OPEN = "Open "..addonName;
 BINDING_NAME_EXAMINER_TARGET = INSPECT.." "..TARGET;
 BINDING_NAME_EXAMINER_MOUSEOVER = INSPECT.." Mouseover";
 
@@ -1624,7 +1625,7 @@ local function HandleSlashCommand(cmd,commandTable)
 	-- Invalid or No Command
 	else
 		UpdateAddOnMemoryUsage();
-		AzMsg(format("----- |2%s|r |1%s|r ----- |1%.2f |2kb|r -----",modName,GetAddOnMetadata(modName,"Version"),GetAddOnMemoryUsage(modName)));
+		AzMsg(format("----- |2%s|r |1%s|r ----- |1%.2f |2kb|r -----",addonName,GetAddOnMetadata(addonName,"Version"),GetAddOnMemoryUsage(addonName)));
 		AzMsg("The following |2parameters|r are valid for this addon:");
 		for index, help in ipairs(commandTable) do
 			AzMsg(help);

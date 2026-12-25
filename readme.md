@@ -23,7 +23,13 @@ The new enchant patterns are only in the English language file. The other langua
 
 ## Installation
 
-Download the code as a zip, unpack it into `World of Warcraft\_classic_era_\Interface\AddOns`, and name the folder `Examiner`. The addon will not load if the folder is called `Examiner-K5` or `Examiner-K5-main`.
+1. Download `Examiner-K5.zip` from the [latest release](https://github.com/Smopraq/Examiner-K5/releases/latest).
+2. Unpack it into `World of Warcraft\_classic_era_\Interface\AddOns`. No renaming is needed.
+3. If you have the original Examiner, remove or disable it. The two can't run together.
+
+GitHub's own "Download ZIP" button names the folder `Examiner-K5-master`, and the addon doesn't load from that.
+
+To keep settings and cached players from Examiner, close the game, go to `World of Warcraft\_classic_era_\WTF\Account\<account>\SavedVariables` and copy `Examiner.lua` to `Examiner-K5.lua`.
 
 ## Licence
 

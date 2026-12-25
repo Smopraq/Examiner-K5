@@ -1,3 +1,4 @@
+local addonName = ...;
 local ex = Examiner;
 local cfg;
 local gtt = GameTooltip;
@@ -204,7 +205,7 @@ for index, slot in ipairs(LibGearExam.Slots) do
 	btn.texture:SetAllPoints();
 
 	btn.border = btn:CreateTexture(nil,"OVERLAY");
-	btn.border:SetTexture("Interface\\Addons\\Examiner\\Textures\\Border");
+	btn.border:SetTexture("Interface\\AddOns\\"..addonName.."\\Textures\\Border");
 	btn.border:SetSize(41,41);
 	btn.border:SetPoint("CENTER");
 

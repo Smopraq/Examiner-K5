@@ -9,7 +9,7 @@ mod.help = "Examiner Settings";
 mod:CreatePage(false,"Configurations");
 
 -- Create Version String
-local modName = ex:GetName();
+local modName = ...;
 local vers = mod.page:CreateFontString(nil,"ARTWORK","GameFontHighlightSmall");
 vers:SetText(modName.." |cffffff80"..GetAddOnMetadata(modName,"Version"));
 vers:SetPoint("BOTTOM",0,14);
