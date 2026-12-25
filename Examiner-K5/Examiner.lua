@@ -19,9 +19,11 @@ local statTipStats1, statTipStats2 = {}, {};
 local pendingItems = {};	-- ItemIDs of the loaded cache entry, which the client doesn't have data for yet
 local lastInspectRequest = 0;	-- GetTime() of our last inspect request
 local ownInspectCall;		-- Set while we call the inspect functions ourself, so the hooks can tell other addons apart
+local clientGuid;			-- The player the client holds, or waits for, the inspect data of, as far as we can tell
 local background;			-- The player we left before their inspect answer arrived, saved when it does: { guid, info, time }
 local backgroundStats = {};
 ex.compareStats = {};
+ex.savedSlots = {};			-- Slots which still show an item from the saved gear, while the live gear is being received
 ex.inspectId = 0;			-- Changes on every ClearInspect(), delayed code compares it to know if it's still working on the same player
 ex.unitStats = unitStats;
 ex.info = info;
@@ -29,12 +31,14 @@ ex.info = info;
 -- Misc Constants
 local HOOK_DEFAULT_INSPECT = true;	-- Hook Default Inspect Frame -- Az: Disable for debugging
 local DELAYED_INSPECT_TIME = 1;
-local INSPECT_RETRY_TIME = 0.5;		-- Time between rescans, when some of the inspected gear hasn't been received yet
-local INSPECT_RETRY_MAX = 10;
-local INSPECT_TIMEOUT = 1.5;		-- The server can ignore inspect requests, ask again if there is no answer after this time
+local INSPECT_RETRY_TIME = 0.25;		-- Time between rescans, when some of the inspected gear hasn't been received yet
+local INSPECT_RETRY_MAX = 20;
+local INSPECT_TIMEOUT = 0.5;		-- The server can ignore inspect requests, ask again if there is no answer after this time
 local INSPECT_REQUEST_MAX = 5;
-local INSPECT_SLOW_TIME = 5;		-- After that many requests, keep asking at this pace for as long as they are around. The server only answers from very close
-local INSPECT_DISTURB_TIME = 1;		-- Wait this long after another addon used the inspect functions, before asking again
+local INSPECT_SLOW_TIME = 1.2;		-- After that many requests, keep asking at this pace for as long as they are around. The server only answers from very close
+local INSPECT_BACKGROUND_WAIT = 0.3;	-- How long a new player waits for the answer of the previous one
+local INSPECT_CLEARED_TIME = 0.05;	-- Wait this long after another addon replaced or cleared our inspect, before asking again
+local INSPECT_DISTURB_TIME = 0.4;		-- Same, but when they asked for the same player, as their answer is just as good
 local CACHE_REFRESH_MAX = 20;		-- Max times a loaded cache entry is refreshed while its items are being received
 local CLASSIFICATION_NAMES = {
 	worldboss = BOSS,
@@ -106,7 +110,7 @@ local function Examiner_OnShow(self)
 			end
 		elseif (not self:CanInspect(self.unit)) then
 			self:SetScript("OnUpdate",self.OnUpdateRange);
-		elseif (not self.isCacheEntry) and (not self.requestDeferred) and (GetTime() - lastInspectRequest > 1) then
+		elseif (not self.isCacheEntry or self.inspectRequests > 0) and (not self.requestDeferred) and (GetTime() - lastInspectRequest > 1) then
 			self:RequestInspect();
 		end
 	end
@@ -275,8 +279,17 @@ function ex:INSPECT_READY(event,guid)
 	end
 	-- Can be the result of an older request, or one from another addon. Their request replaced the data of ours
 	if (guid) and (guid ~= self.guid) then
+		clientGuid = guid;
 		self:InspectDisturbed();
 		return;
+	end
+	-- The client still holds the data of this player, so it doesn't matter who asked for it
+	if (self.disturbed) and (guid) and (guid == clientGuid) then
+		self.disturbed = nil;
+	end
+	-- We were answered, but another addon already replaced or cleared the data
+	if (self.guid) and (self.disturbed) and (not self.inspectReady) and (self.inspectRequests > 0) then
+		self.answerSpoiled = true;
 	end
 	-- Not asked for, or another addon used the inspect functions since we asked, a new request is on its way
 	if (not self.guid) or (self.inspectRequests == 0) or (self.disturbed) then
@@ -296,10 +309,15 @@ function ex:INSPECT_READY(event,guid)
 	self.inspectReadyTime = GetTime();
 	-- The saved gear was shown while waiting, the live gear replaces it now
 	if (self.isCacheEntry) then
+		for slotName in next, info.Items do
+			self.savedSlots[slotName] = true;
+		end
 		self.isCacheEntry = nil;
 		self.loadedEntry = nil;
 		self.itemsPending = nil;
+		wipe(pendingItems);
 		self:UnregisterEvent("GET_ITEM_INFO_RECEIVED");
+		self:SetInspectTime();
 	end
 	-- Honor is only asked for now. Before the answer, the client would give us the honor of the previous player
 	if (not self.isSelf) then
@@ -309,10 +327,24 @@ function ex:INSPECT_READY(event,guid)
 	self:InspectReady(guid);
 end
 
--- Item Data Received -- Only registered while a loaded cache entry has items the client doesn't have data for
+-- Item Data Received -- Only registered while the shown gear has items the client doesn't have data for
 function ex:GET_ITEM_INFO_RECEIVED(event,itemID,success)
-	if (success) and (pendingItems[itemID]) then
+	if (not success) or (not pendingItems[itemID]) then
+		return;
+	elseif (self.loadedEntry) then
 		self:QueueCacheRefresh(0.1);
+	-- Live gear, show the item right away instead of at the next rescan. The items of one inspect arrive together, so wait a moment for the others
+	elseif (self.inspectReady) and (not self.rescanQueued) then
+		self.rescanQueued = true;
+		local inspectId = self.inspectId;
+		C_Timer.After(0.03, function()
+			if (self.inspectId == inspectId) then
+				self.rescanQueued = nil;
+				if (self.inspectReady) and (not self.disturbed) then
+					self:InspectReady(self.guid);
+				end
+			end
+		end)
 	end
 end
 
@@ -635,7 +667,7 @@ function ex:QueueCacheRefresh(delay)
 	self.refreshCount = (self.refreshCount + 1);
 	local inspectId = self.inspectId;
 	C_Timer.After(delay, function()
-		if (self.inspectId == inspectId) then
+		if (self.inspectId == inspectId) and (self.loadedEntry) then
 			self.refreshQueued = nil;
 			self:ScanCachedItems(self.loadedEntry);
 			self:SendModuleEvent("OnCacheLoaded",self.loadedEntry,self.unit);
@@ -777,6 +809,11 @@ function ex:ClearInspect()
 	self.requestDeferred = nil;
 	self.disturbed = nil;
 	self.disturbQueued = nil;
+	self.disturbRetries = 0;
+	self.rescanQueued = nil;
+	self.savedItems = nil;
+	wipe(self.savedSlots);
+	self.answerSpoiled = nil;
 	self.inspectReadyTime = nil;
 	self.slotsSeen = 0;
 	self.timeoutQueued = nil;
@@ -796,6 +833,7 @@ function ex:ClearInspect()
 		ownInspectCall = true;
 		ClearInspectPlayer();
 		ownInspectCall = nil;
+		clientGuid = nil;
 	end
 	if (self.requestedAchievementData) then
 		ClearAchievementComparisonUnit();
@@ -912,22 +950,31 @@ function ex:InspectDisturbed()
 		if (self.inspectId ~= inspectId) then
 			return;
 		end
-		local wait = (self.disturbed + INSPECT_DISTURB_TIME - GetTime());
+		local wait = ((self.disturbed or 0) + (clientGuid == self.guid and INSPECT_DISTURB_TIME or INSPECT_CLEARED_TIME) - GetTime());
 		if (wait > 0.01) then
-			C_Timer.After(wait,Retry);
+			C_Timer.After(min(wait,INSPECT_CLEARED_TIME),Retry);
 			return;
 		end
 		self.disturbQueued = nil;
+		-- Their request was for the same player, and gave us the answer
+		if (not self.disturbed) then
+			return;
+		end
 		self.disturbed = nil;
 		-- When hidden, OnShow will resume the inspect
 		if (not self:IsShown()) then
 			self.inspectReady = nil;
-		elseif (self.inspectRequests < INSPECT_REQUEST_MAX) and (self:FindInspectedUnit()) and (self:CanInspect(self.unit)) then
+		elseif (self.disturbRetries < INSPECT_REQUEST_MAX) and (self:FindInspectedUnit()) and (self:CanInspect(self.unit)) then
+			-- Only limited when we did get an answer, otherwise an addon which always clears it would make us ask forever
+			if (self.inspectReady) or (self.answerSpoiled) then
+				self.disturbRetries = (self.disturbRetries + 1);
+				self.answerSpoiled = nil;
+			end
 			self.inspectReady = nil;
 			self:RequestInspect();
 		end
 	end
-	C_Timer.After(INSPECT_DISTURB_TIME,Retry);
+	C_Timer.After(INSPECT_CLEARED_TIME,Retry);
 end
 
 -- Saves the player we left before their answer arrived. Only complete gear is saved this way
@@ -970,11 +1017,11 @@ end
 -- Sends an inspect request for the current unit, and repeats it if it isn't answered
 function ex:RequestInspect()
 	local inspectId = self.inspectId;
-	-- The answer for the previous player is still on its way, and a new request would throw it away. Wait for it, but no longer than a second
-	if (background) and (GetTime() - background.time < 1) then
+	-- The answer for the previous player is still on its way, and a new request would throw it away. Wait for it, but only briefly
+	if (background) and (GetTime() - background.time < INSPECT_BACKGROUND_WAIT) then
 		if (not self.requestDeferred) then
 			self.requestDeferred = true;
-			C_Timer.After(background.time + 1 - GetTime(), function()
+			C_Timer.After(background.time + INSPECT_BACKGROUND_WAIT - GetTime(), function()
 				if (self.inspectId == inspectId) and (self.requestDeferred) then
 					background = nil;
 					if (self:ValidateUnit()) then
@@ -991,6 +1038,7 @@ function ex:RequestInspect()
 	ownInspectCall = true;
 	NotifyInspect(self.unit);
 	ownInspectCall = nil;
+	clientGuid = self.guid;
 	lastInspectRequest = GetTime();
 	-- Our own honor doesn't depend on the answer
 	if (self.isSelf) then
@@ -1013,9 +1061,9 @@ function ex:RequestInspect()
 		end
 		self.timeoutQueued = nil;
 		-- When hidden, OnShow will resume the inspect
-		if (self.inspectReady) or (self.isCacheEntry and not slow) or (not self:IsShown()) then
+		if (self.inspectReady) or (not self:IsShown()) then
 			return;
-		elseif (self.requestDeferred) or (self.disturbQueued) then
+		elseif (self.requestDeferred) or (self.disturbQueued) or (self.disturbRetries >= INSPECT_REQUEST_MAX) then
 			return;
 		elseif (self:FindInspectedUnit()) and (self:CanInspect(self.unit)) then
 			-- Still no answer, show what we have saved of them while we keep asking
@@ -1031,8 +1079,18 @@ function ex:RequestInspect()
 end
 
 -- Notice when other addons use the inspect functions, as the client only keeps the gear of the last request
-hooksecurefunc("NotifyInspect",function() if (not ownInspectCall) then ex:InspectDisturbed(); end end);
-hooksecurefunc("ClearInspectPlayer",function() if (not ownInspectCall) then ex:InspectDisturbed(); end end);
+hooksecurefunc("NotifyInspect",function(unit)
+	if (not ownInspectCall) then
+		clientGuid = (unit and UnitGUID(unit));
+		ex:InspectDisturbed();
+	end
+end);
+hooksecurefunc("ClearInspectPlayer",function()
+	if (not ownInspectCall) then
+		clientGuid = nil;
+		ex:InspectDisturbed();
+	end
+end);
 
 -- We didn't get the gear, show the cached entry if there is one, and try again if they come into range
 function ex:InspectFailed()
@@ -1055,6 +1113,16 @@ local function UnitToStaticUnit(unit)
 				return static;
 			end
 		end
+	end
+end
+
+-- Set when and where the inspect happened
+function ex:SetInspectTime()
+	info.time = time();
+	info.zone = GetMinimapZoneText();
+	local realZone = GetRealZoneText();
+	if (realZone ~= info.zone) then
+		info.zone = realZone..", "..info.zone;
 	end
 end
 
@@ -1101,12 +1169,7 @@ function ex:DoInspect(unit,openFlag)
 		info.race = UnitCreatureFamily(unit) or UnitCreatureType(unit);
 	end
 	info.guild, info.guildRank, info.guildIndex = GetGuildInfo(unit);
-	info.time = time();
-	info.zone = GetMinimapZoneText();
-	local realZone = GetRealZoneText();
-	if (realZone ~= info.zone) then
-		info.zone = realZone..", "..info.zone;
-	end
+	self:SetInspectTime();
 
 	-- Players we can Inspect
 	if (self.canInspect) then
@@ -1135,6 +1198,11 @@ function ex:DoInspect(unit,openFlag)
 		if (not self.canInspect) and (not self:LoadPlayerFromCache(self:GetEntryName())) and (cfg.activePage) then
 			self.modules[cfg.activePage].page:Hide();	-- Az: this is slightly bad to do, what if a module still have data to show? feats still work outside inspect range for example
 		end
+		-- Show the saved gear until the live gear arrives
+		local saved = cache[self:GetEntryName()];
+		if (self.canInspect) and (not self.isSelf) and (saved) and (saved.Items) and (saved.Sets) and (self:LoadPlayerFromCache(self:GetEntryName())) then
+			self.savedItems = self.loadedEntry.Items;
+		end
 		-- show talents
 		if (openFlag ~= false) and (not self:IsShown()) then
     		self:Display();
@@ -1154,6 +1222,10 @@ end
 
 -- Scans the Gear
 function ex:ScanGear(unit,gearChanged)
+	-- The saved gear is shown until we get the answer, as before that only some of the live gear is known
+	if (self.isCacheEntry) and (not self.inspectReady) then
+		return;
+	end
 	-- The client drops inspect data when they move away or someone else is inspected, keep what we have in that case
 	if (not UnitIsUnit(unit,"player")) then
 		local slots = 0;
@@ -1163,8 +1235,8 @@ function ex:ScanGear(unit,gearChanged)
 			end
 		end
 		if (slots < self.slotsSeen) and (slots == 0 or not gearChanged) then
-			-- We didn't have everything yet, so ask again
-			if (self.inspectReady) then
+			-- We didn't have everything yet, so ask again. If that is already planned, don't postpone it with every rescan
+			if (self.inspectReady) and (not self.disturbed) then
 				self:InspectDisturbed();
 			end
 			if (self.itemsFound > 0) or (slots == 0) then
@@ -1179,7 +1251,10 @@ function ex:ScanGear(unit,gearChanged)
 	wipe(info.Sets);
 	LibGearExam:ScanUnitItems(unit,unitStats,info.Sets);
 	self.itemsFound, self.itemsMissing, self.linksMissing = 0, 0, 0;
+	wipe(pendingItems);
+	wipe(self.savedSlots);
 	for slotName, slotId in next, LibGearExam.SlotIDs do
+		local itemID = GetInventoryItemID(unit,slotId);
 		local link = (GetInventoryItemLink(unit,slotId) or ""):match(LibGearExam.ITEMLINK_PATTERN);
 		info.Items[slotName] = LibGearExam:FixItemStringLevel(link,info.level);
 		if (link) then
@@ -1187,12 +1262,28 @@ function ex:ScanGear(unit,gearChanged)
 			self.itemsFound = (self.itemsFound + 1);
 			if (not GetItemInfo(link)) then
 				self.itemsMissing = (self.itemsMissing + 1);
+				if (itemID) then
+					pendingItems[itemID] = true;
+				end
 			end
-		-- Slot has an item, but the client cannot give us the link yet
-		elseif (GetInventoryItemID(unit,slotId)) then
+		-- Slot has an item, but the client cannot give us the link yet. GetItemInfo() makes it request the item
+		elseif (itemID) then
 			self.itemsMissing = (self.itemsMissing + 1);
 			self.linksMissing = (self.linksMissing + 1);
+			pendingItems[itemID] = true;
+			GetItemInfo(itemID);
+			-- Until then, keep showing it from the saved gear if they still wear it
+			local savedLink = (self.savedItems and self.savedItems[slotName]);
+			if (savedLink) and (tonumber(savedLink:match(LibGearExam.ITEMLINK_PATTERN_ID)) == itemID) then
+				info.Items[slotName] = savedLink;
+				self.savedSlots[slotName] = true;
+			end
 		end
+	end
+	if (next(pendingItems)) then
+		self:RegisterEvent("GET_ITEM_INFO_RECEIVED");
+	else
+		self:UnregisterEvent("GET_ITEM_INFO_RECEIVED");
 	end
 end
 

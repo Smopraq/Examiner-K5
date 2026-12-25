@@ -1,5 +1,5 @@
 ## Interface: 11305
-## Version: 1.09.4-K5.1
+## Version: 1.09.4-K5.2
 ## Title: Examiner-K5
 ## Author: Aezay (Earthen Ring EU), Grome (Sulfuron), Smopraq
 ## Notes: Advanced Inspection Mod of Gear and Honor.

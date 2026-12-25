@@ -16,6 +16,8 @@ An inspect addon for World of Warcraft Classic Era, made for the English 1.14.2 
 - Set bonuses are counted for cached players.
 - Cacher: partial scans no longer overwrite good entries, and players are saved when you switch target quickly.
 - Inspecting: gear that arrives late now loads while the window is open, and inspects made by other addons no longer leave the window empty.
+- Faster inspects: requests repeat sooner, and other addons that inspect, such as HonorSpy, no longer hold Examiner up.
+- Saved gear is shown at once when you select a player you have cached. A small yellow square marks each item that comes from the saved gear, until the live item arrives.
 - Honor is requested only after the inspect answer, so it goes to the right player.
 - Windows and menus work on clients that need the backdrop template.
 

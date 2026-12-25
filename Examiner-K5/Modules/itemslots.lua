@@ -79,6 +79,7 @@ function mod:UpdateItemSlots()
 		end
 		button.realLink = nil;
 		button.link = link;
+		button.saved:SetShown(link and (ex.isCacheEntry or ex.savedSlots[button.slotName]) and true or false);
 		if (not link) then
 			button.texture:SetTexture(button.bgTexture);
 			button.border:Hide();
@@ -208,6 +209,13 @@ for index, slot in ipairs(LibGearExam.Slots) do
 	btn.border:SetTexture("Interface\\AddOns\\"..addonName.."\\Textures\\Border");
 	btn.border:SetSize(41,41);
 	btn.border:SetPoint("CENTER");
+
+	-- Small yellow mark, shown while the item comes from the saved gear
+	btn.saved = btn:CreateTexture(nil,"OVERLAY",nil,1);
+	btn.saved:SetColorTexture(1,1,0,1);
+	btn.saved:SetSize(7,7);
+	btn.saved:SetPoint("TOPRIGHT",-3,-3);
+	btn.saved:Hide();
 
 	btn.level = btn:CreateFontString(nil,"ARTWORK","GameFontHighlight");
 	btn.level:SetFont(GameFontHighlight:GetFont(),12,"OUTLINE");
